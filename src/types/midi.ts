@@ -4,16 +4,17 @@ export type EffectorId = 'gt-1000core' | 'pocket-master' | 'pocket-amp';
 
 export type TransportType = 'usb' | 'ble' | 'demo';
 
-export type MidiMessageType = 'PC' | 'CC';
+export type MidiMessageType = 'PC' | 'CC' | 'SYSEX';
 
 export type SwitchBehavior = 'single' | 'toggle' | 'momentary';
 
 export interface MidiAction {
   id: string;
   type: MidiMessageType;
-  channel: number; // 1..16
+  channel: number; // 1..16 (unused for SYSEX)
   data1: number; // PC number (0..127) or CC number (0..127)
-  data2: number; // CC value (0..127), unused for PC
+  data2: number; // CC value (0..127), unused for PC/SYSEX
+  sysexHex?: string; // Hex string e.g. "F0 41 10 ... F7"
   bankSelectMsb?: number; // Optional CC#0 before PC (e.g. GT-1000CORE >128)
   bankSelectLsb?: number; // Optional CC#32 before PC
   label?: string;
@@ -48,6 +49,8 @@ export interface EffectorPresetOption {
   data1: number;
   data2: number;
   offData2?: number;
+  sysexHex?: string;
+  offSysexHex?: string;
   bankSelectMsb?: number;
   bankSelectLsb?: number;
   description?: string;

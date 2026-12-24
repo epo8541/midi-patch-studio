@@ -21,6 +21,7 @@ import type {
   FootswitchConfig,
   LogEntry,
   MidiAction,
+  MidiMessageType,
   PatchProject,
   SwitchBehavior,
   TransportType,
@@ -30,6 +31,7 @@ import { bytesToHex, UnifiedMidiTransport } from './transport/midiTransport';
 import type { MidiPortInfo } from './transport/midiTransport';
 import { CHOCOLATE_DISCOVERY_SYSEX, compileChocolatePlusBank } from './drivers/chocolatePlus';
 import { buildNexfootGetInfo, compileNexfootBank } from './drivers/nexfoot';
+import { parseSysExHex } from './utils/sysex';
 
 function makeDefaultBanks(effector: EffectorId, channel = 1): BankConfig[] {
   const profile = EFFECTOR_PROFILES[effector];
@@ -241,12 +243,15 @@ export default function App() {
       channel: ch,
       data1: preset.data1,
       data2: preset.data2,
+      sysexHex: preset.sysexHex,
       bankSelectMsb: preset.bankSelectMsb,
       bankSelectLsb: preset.bankSelectLsb,
       label: preset.label,
     };
 
-    const isToggle = preset.category === 'fx' && preset.offData2 !== undefined;
+    const isToggle =
+      (preset.category === 'fx' && preset.offData2 !== undefined) ||
+      preset.offSysexHex !== undefined;
     const offAction: MidiAction[] = isToggle
       ? [
           {
@@ -255,6 +260,7 @@ export default function App() {
             channel: ch,
             data1: preset.data1,
             data2: preset.offData2 ?? 0,
+            sysexHex: preset.offSysexHex,
             label: `${preset.label} OFF`,
           },
         ]
@@ -269,6 +275,23 @@ export default function App() {
     }));
 
     addLog('info', `${switchLabels[activeSwitchIdx]} に「${preset.label}」を割り当てました。`);
+  };
+
+  const handleTestSysEx = async (sysexHex?: string) => {
+    const parsed = parseSysExHex(sysexHex);
+    if (!parsed.valid) {
+      addLog('error', `SysEx テスト送信エラー: ${parsed.error}`);
+      return;
+    }
+    try {
+      const transport = transportRef.current!;
+      const frame = new Uint8Array(parsed.bytes);
+      await transport.sendSysEx(frame);
+      addLog('tx', `SysEx テスト送信 (${frame.length}B)`, bytesToHex(frame));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      addLog('error', `SysEx 送信エラー: ${msg}`);
+    }
   };
 
   const compiledPreview = useMemo(() => {
@@ -550,7 +573,9 @@ export default function App() {
                 >
                   <span>{preset.label}</span>
                   <span className={`badge ${preset.type.toLowerCase()}`}>
-                    {preset.type} #{preset.data1}
+                    <span>
+                      {preset.type === 'SYSEX' ? 'SysEx' : `${preset.type} #${preset.data1}`}
+                    </span>
                   </span>
                 </button>
               ))}
@@ -579,9 +604,11 @@ export default function App() {
               onClick={handleWriteToDevice}
             >
               <Send size={15} />
-              {isWriting
-                ? '書き込み中...'
-                : `${controller === 'chocolate-plus' ? 'Chocolate Plus' : 'NEXFOOT'} に書き込む`}
+              <span>
+                {isWriting
+                  ? '書き込み中...'
+                  : `${controller === 'chocolate-plus' ? 'Chocolate Plus' : 'NEXFOOT'} に書き込む`}
+              </span>
             </button>
           </div>
 
@@ -604,6 +631,13 @@ export default function App() {
                 const isSelected = idx === activeSwitchIdx;
                 const firstAct = sw.shortPress[0];
                 const secondAct = sw.longPress[0];
+                const formatSummary = (act: MidiAction) => {
+                  if (act.type === 'SYSEX') {
+                    const parsed = parseSysExHex(act.sysexHex);
+                    return parsed.valid ? `SysEx (${parsed.bytes.length}B)` : 'SysEx (未設定)';
+                  }
+                  return `${act.type} #${act.data1}${act.type === 'CC' ? ` (${act.data2})` : ''}`;
+                };
                 return (
                   <div
                     key={sw.index}
@@ -622,26 +656,20 @@ export default function App() {
                               <span style={{ color: '#38bdf8', fontWeight: 700, marginRight: 4 }}>A</span>
                             ) : null}
                             <span className={`badge ${firstAct.type.toLowerCase()}`}>
-                              <span>
-                                {firstAct.type} #{firstAct.data1}
-                                {firstAct.type === 'CC' ? ` (${firstAct.data2})` : ''}
-                              </span>
+                              <span>{formatSummary(firstAct)}</span>
                             </span>
                           </div>
                           {sw.behavior !== 'single' && secondAct ? (
                             <div style={{ marginTop: 3 }}>
                               <span style={{ color: '#c084fc', fontWeight: 700, marginRight: 4 }}>B</span>
                               <span className={`badge ${secondAct.type.toLowerCase()}`}>
-                                <span>
-                                  {secondAct.type} #{secondAct.data1}
-                                  {secondAct.type === 'CC' ? ` (${secondAct.data2})` : ''}
-                                </span>
+                                <span>{formatSummary(secondAct)}</span>
                               </span>
                             </div>
                           ) : null}
                           <div style={{ marginTop: 4 }}>
                             <span>
-                              CH {firstAct.channel} ·{' '}
+                              {firstAct.type === 'SYSEX' ? 'SysEx' : `CH ${firstAct.channel}`} ·{' '}
                               {sw.behavior === 'single'
                                 ? '単押し'
                                 : sw.behavior === 'toggle'
@@ -703,6 +731,7 @@ export default function App() {
                             channel: clampChannelForEffector(effector, base?.channel ?? midiChannel),
                             data1: base ? base.data1 : 1,
                             data2: base && base.type === 'CC' ? (base.data2 > 0 ? 0 : 127) : 0,
+                            sysexHex: base?.type === 'SYSEX' ? base.sysexHex ?? 'F0 7E 7F 06 01 F7' : undefined,
                           },
                         ];
                       }
@@ -722,175 +751,166 @@ export default function App() {
             </div>
 
             <div className="ab-stack">
-              {/* State A / Short Press Actions */}
-              <div className={`ab-block ${activeSwitch.behavior !== 'single' ? 'state-a' : ''}`}>
-                <div className="ab-block-header">
-                  <span className="ab-block-title">
-                    {activeSwitch.behavior !== 'single' ? <span className="state-pill a">A</span> : null}
-                    <span>
-                      {activeSwitch.behavior === 'toggle'
+              {(
+                [
+                  {
+                    key: 'shortPress' as const,
+                    pill: activeSwitch.behavior !== 'single' ? 'A' : null,
+                    blockClass: activeSwitch.behavior !== 'single' ? 'state-a' : '',
+                    title:
+                      activeSwitch.behavior === 'toggle'
                         ? '状態 A の MIDI メッセージ（1回目 / ON）'
                         : activeSwitch.behavior === 'momentary'
                         ? '状態 A の MIDI メッセージ（押した時 / ON）'
-                        : 'MIDI メッセージ（単押し）'}
-                    </span>
-                  </span>
-                  <button className="btn" onClick={() => addActionRow('shortPress')}>
-                    <Plus size={12} /> <span>追加</span>
-                  </button>
-                </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  {activeSwitch.shortPress.map((act) => (
-                    <div key={act.id} className="action-row">
-                      <select
-                        value={act.type}
-                        onChange={(e) =>
-                          updateActionRow('shortPress', act.id, {
-                            type: e.target.value as 'PC' | 'CC',
-                          })
-                        }
-                      >
-                        <option value="PC">PC (Program Change)</option>
-                        <option value="CC">CC (Control Change)</option>
-                      </select>
-                      <label style={{ fontSize: 11, color: '#8b9bb4' }}>CH</label>
-                      <select
-                        value={act.channel}
-                        disabled={isChannelLocked}
-                        onChange={(e) =>
-                          updateActionRow('shortPress', act.id, { channel: Number(e.target.value) })
-                        }
-                      >
-                        {activeProfile.supportedChannels.map((ch) => (
-                          <option key={ch} value={ch}>
-                            {ch}
-                          </option>
-                        ))}
-                      </select>
-                      <label style={{ fontSize: 11, color: '#8b9bb4' }}>
-                        {act.type === 'PC' ? 'PC#' : 'CC#'}
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        max={127}
-                        style={{ width: 64 }}
-                        value={act.data1}
-                        onChange={(e) =>
-                          updateActionRow('shortPress', act.id, { data1: Number(e.target.value) })
-                        }
-                      />
-                      {act.type === 'CC' && (
-                        <>
-                          <label style={{ fontSize: 11, color: '#8b9bb4' }}>Val</label>
-                          <input
-                            type="number"
-                            min={0}
-                            max={127}
-                            style={{ width: 64 }}
-                            value={act.data2}
-                            onChange={(e) =>
-                              updateActionRow('shortPress', act.id, { data2: Number(e.target.value) })
-                            }
-                          />
-                        </>
-                      )}
-                      <button
-                        className="btn btn-danger"
-                        style={{ marginLeft: 'auto', padding: '4px 8px' }}
-                        onClick={() => removeActionRow('shortPress', act.id)}
-                      >
-                        <Trash2 size={12} />
+                        : 'MIDI メッセージ（単押し）',
+                    actions: activeSwitch.shortPress ?? [],
+                    show: true,
+                  },
+                  {
+                    key: 'longPress' as const,
+                    pill: 'B',
+                    blockClass: 'state-b',
+                    title:
+                      activeSwitch.behavior === 'toggle'
+                        ? '状態 B の MIDI メッセージ（2回目 / OFF）'
+                        : '状態 B の MIDI メッセージ（離した時 / OFF）',
+                    actions: activeSwitch.longPress ?? [],
+                    show: activeSwitch.behavior !== 'single',
+                  },
+                ]
+              )
+                .filter((sec) => sec.show)
+                .map((sec) => (
+                  <div key={sec.key} className={`ab-block ${sec.blockClass}`}>
+                    <div className="ab-block-header">
+                      <span className="ab-block-title">
+                        {sec.pill ? (
+                          <span className={`state-pill ${sec.pill.toLowerCase()}`}>{sec.pill}</span>
+                        ) : null}
+                        <span>{sec.title}</span>
+                      </span>
+                      <button className="btn" onClick={() => addActionRow(sec.key)}>
+                        <Plus size={12} /> <span>追加</span>
                       </button>
                     </div>
-                  ))}
-                </div>
-              </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      {sec.actions.map((act) => {
+                        const sysexCheck = act.type === 'SYSEX' ? parseSysExHex(act.sysexHex) : null;
+                        return (
+                          <div key={act.id} className="action-row">
+                            <select
+                              value={act.type}
+                              onChange={(e) => {
+                                const nextType = e.target.value as MidiMessageType;
+                                updateActionRow(sec.key, act.id, {
+                                  type: nextType,
+                                  sysexHex:
+                                    nextType === 'SYSEX'
+                                      ? act.sysexHex || 'F0 7E 7F 06 01 F7'
+                                      : act.sysexHex,
+                                });
+                              }}
+                            >
+                              <option value="PC">PC (Program Change)</option>
+                              <option value="CC">CC (Control Change)</option>
+                              <option value="SYSEX">SysEx (System Exclusive)</option>
+                            </select>
 
-              {/* State B / Long Press / OFF Actions */}
-              {activeSwitch.behavior !== 'single' ? (
-                <div className="ab-block state-b">
-                  <div className="ab-block-header">
-                    <span className="ab-block-title">
-                      <span className="state-pill b">B</span>
-                      <span>
-                        {activeSwitch.behavior === 'toggle'
-                          ? '状態 B の MIDI メッセージ（2回目 / OFF）'
-                          : '状態 B の MIDI メッセージ（離した時 / OFF）'}
-                      </span>
-                    </span>
-                    <button className="btn" onClick={() => addActionRow('longPress')}>
-                      <Plus size={12} /> <span>追加</span>
-                    </button>
+                            {act.type === 'SYSEX' ? (
+                              <>
+                                <div className="sysex-field-wrap">
+                                  <input
+                                    type="text"
+                                    className="sysex-input"
+                                    placeholder="F0 41 10 00 00 00 4F 12 ... F7"
+                                    value={act.sysexHex ?? ''}
+                                    onChange={(e) =>
+                                      updateActionRow(sec.key, act.id, { sysexHex: e.target.value })
+                                    }
+                                  />
+                                  <span
+                                    className={`sysex-status ${sysexCheck?.valid ? 'ok' : 'err'}`}
+                                  >
+                                    {sysexCheck?.valid
+                                      ? `✓ 有効 (${sysexCheck.bytes.length} bytes)`
+                                      : sysexCheck?.error}
+                                  </span>
+                                </div>
+                                <button
+                                  className="btn"
+                                  disabled={!sysexCheck?.valid}
+                                  title="接続中の機器にこの SysEx をテスト送信"
+                                  onClick={() => handleTestSysEx(act.sysexHex)}
+                                >
+                                  <Send size={12} /> <span>テスト送信</span>
+                                </button>
+                              </>
+                            ) : (
+                              <>
+                                <label style={{ fontSize: 11, color: '#8b9bb4' }}>CH</label>
+                                <select
+                                  value={act.channel}
+                                  disabled={isChannelLocked}
+                                  onChange={(e) =>
+                                    updateActionRow(sec.key, act.id, {
+                                      channel: Number(e.target.value),
+                                    })
+                                  }
+                                >
+                                  {activeProfile.supportedChannels.map((ch) => (
+                                    <option key={ch} value={ch}>
+                                      {ch}
+                                    </option>
+                                  ))}
+                                </select>
+                                <label style={{ fontSize: 11, color: '#8b9bb4' }}>
+                                  {act.type === 'PC' ? 'PC#' : 'CC#'}
+                                </label>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={127}
+                                  style={{ width: 64 }}
+                                  value={act.data1}
+                                  onChange={(e) =>
+                                    updateActionRow(sec.key, act.id, {
+                                      data1: Number(e.target.value),
+                                    })
+                                  }
+                                />
+                                {act.type === 'CC' ? (
+                                  <>
+                                    <label style={{ fontSize: 11, color: '#8b9bb4' }}>Val</label>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={127}
+                                      style={{ width: 64 }}
+                                      value={act.data2}
+                                      onChange={(e) =>
+                                        updateActionRow(sec.key, act.id, {
+                                          data2: Number(e.target.value),
+                                        })
+                                      }
+                                    />
+                                  </>
+                                ) : null}
+                              </>
+                            )}
+
+                            <button
+                              className="btn btn-danger"
+                              style={{ marginLeft: 'auto', padding: '4px 8px' }}
+                              onClick={() => removeActionRow(sec.key, act.id)}
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                    {activeSwitch.longPress.map((act) => (
-                      <div key={act.id} className="action-row">
-                        <select
-                          value={act.type}
-                          onChange={(e) =>
-                            updateActionRow('longPress', act.id, {
-                              type: e.target.value as 'PC' | 'CC',
-                            })
-                          }
-                        >
-                          <option value="CC">CC (Control Change)</option>
-                          <option value="PC">PC (Program Change)</option>
-                        </select>
-                        <label style={{ fontSize: 11, color: '#8b9bb4' }}>CH</label>
-                        <select
-                          value={act.channel}
-                          disabled={isChannelLocked}
-                          onChange={(e) =>
-                            updateActionRow('longPress', act.id, { channel: Number(e.target.value) })
-                          }
-                        >
-                          {activeProfile.supportedChannels.map((ch) => (
-                            <option key={ch} value={ch}>
-                              {ch}
-                            </option>
-                          ))}
-                        </select>
-                        <label style={{ fontSize: 11, color: '#8b9bb4' }}>
-                          {act.type === 'PC' ? 'PC#' : 'CC#'}
-                        </label>
-                        <input
-                          type="number"
-                          min={0}
-                          max={127}
-                          style={{ width: 64 }}
-                          value={act.data1}
-                          onChange={(e) =>
-                            updateActionRow('longPress', act.id, { data1: Number(e.target.value) })
-                          }
-                        />
-                        {act.type === 'CC' && (
-                          <>
-                            <label style={{ fontSize: 11, color: '#8b9bb4' }}>Val</label>
-                            <input
-                              type="number"
-                              min={0}
-                              max={127}
-                              style={{ width: 64 }}
-                              value={act.data2}
-                              onChange={(e) =>
-                                updateActionRow('longPress', act.id, { data2: Number(e.target.value) })
-                              }
-                            />
-                          </>
-                        )}
-                        <button
-                          className="btn btn-danger"
-                          style={{ marginLeft: 'auto', padding: '4px 8px' }}
-                          onClick={() => removeActionRow('longPress', act.id)}
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
+                ))}
             </div>
           </section>
 

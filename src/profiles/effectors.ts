@@ -43,6 +43,15 @@ export const EFFECTOR_PROFILES: Record<EffectorId, EffectorProfile> = {
       { label: 'Tap Tempo (CC#64)', category: 'utility', type: 'CC', data1: 64, data2: 127, offData2: 0, description: 'Assign to Tap Tempo' },
       { label: 'Tuner (CC#65)', category: 'utility', type: 'CC', data1: 65, data2: 127, offData2: 0, description: 'Assign to Tuner' },
       { label: 'Manual Mode (CC#80)', category: 'utility', type: 'CC', data1: 80, data2: 127, offData2: 0, description: 'Toggle Manual Mode' },
+      {
+        label: 'Custom SysEx (Roland)',
+        category: 'utility',
+        type: 'SYSEX',
+        data1: 0,
+        data2: 0,
+        sysexHex: 'F0 41 10 00 00 00 4F 12 20 00 00 00 01 5F F7',
+        description: 'Roland/BOSS GT-1000CORE SysEx テンプレート（アドレス・値を編集して使用）',
+      },
     ],
   },
 
