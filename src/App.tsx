@@ -616,36 +616,42 @@ export default function App() {
                     <div className="switch-label">{sw.name || `Switch ${switchLabels[idx]}`}</div>
                     <div className="switch-summary">
                       {firstAct ? (
-                        <>
+                        <div>
                           <div>
-                            {sw.behavior !== 'single' && (
+                            {sw.behavior !== 'single' ? (
                               <span style={{ color: '#38bdf8', fontWeight: 700, marginRight: 4 }}>A</span>
-                            )}
+                            ) : null}
                             <span className={`badge ${firstAct.type.toLowerCase()}`}>
-                              {firstAct.type} #{firstAct.data1}
-                              {firstAct.type === 'CC' ? ` (${firstAct.data2})` : ''}
+                              <span>
+                                {firstAct.type} #{firstAct.data1}
+                                {firstAct.type === 'CC' ? ` (${firstAct.data2})` : ''}
+                              </span>
                             </span>
                           </div>
-                          {sw.behavior !== 'single' && secondAct && (
+                          {sw.behavior !== 'single' && secondAct ? (
                             <div style={{ marginTop: 3 }}>
                               <span style={{ color: '#c084fc', fontWeight: 700, marginRight: 4 }}>B</span>
                               <span className={`badge ${secondAct.type.toLowerCase()}`}>
-                                {secondAct.type} #{secondAct.data1}
-                                {secondAct.type === 'CC' ? ` (${secondAct.data2})` : ''}
+                                <span>
+                                  {secondAct.type} #{secondAct.data1}
+                                  {secondAct.type === 'CC' ? ` (${secondAct.data2})` : ''}
+                                </span>
                               </span>
                             </div>
-                          )}
+                          ) : null}
                           <div style={{ marginTop: 4 }}>
-                            CH {firstAct.channel} ·{' '}
-                            {sw.behavior === 'single'
-                              ? '単押し'
-                              : sw.behavior === 'toggle'
-                              ? 'A/B交互'
-                              : 'モーメンタリー'}
+                            <span>
+                              CH {firstAct.channel} ·{' '}
+                              {sw.behavior === 'single'
+                                ? '単押し'
+                                : sw.behavior === 'toggle'
+                                ? 'A/B交互'
+                                : 'モーメンタリー'}
+                            </span>
                           </div>
-                        </>
+                        </div>
                       ) : (
-                        '未割り当て'
+                        <span>未割り当て</span>
                       )}
                     </div>
                   </div>
@@ -658,7 +664,7 @@ export default function App() {
           <section className="editor-card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <h2 style={{ fontSize: 15 }}>
-                フットスイッチ {switchLabels[activeSwitchIdx]} の詳細設定
+                <span>フットスイッチ {switchLabels[activeSwitchIdx]} の詳細設定</span>
               </h2>
               <span style={{ fontSize: 11, color: '#8b9bb4' }}>
                 生成予定: {compiledPreview.frames.length} SysEx フレーム
@@ -685,9 +691,11 @@ export default function App() {
                   onChange={(e) => {
                     const nextBehavior = e.target.value as SwitchBehavior;
                     updateActiveSwitch((sw) => {
-                      let nextLong = sw.longPress;
-                      if (nextBehavior !== 'single' && sw.longPress.length === 0) {
-                        const base = sw.shortPress[0];
+                      const prevLong = sw.longPress ?? [];
+                      const prevShort = sw.shortPress ?? [];
+                      let nextLong = prevLong;
+                      if (nextBehavior !== 'single' && prevLong.length === 0) {
+                        const base = prevShort[0];
                         nextLong = [
                           {
                             id: `act-b-${Date.now()}`,
@@ -718,15 +726,17 @@ export default function App() {
               <div className={`ab-block ${activeSwitch.behavior !== 'single' ? 'state-a' : ''}`}>
                 <div className="ab-block-header">
                   <span className="ab-block-title">
-                    {activeSwitch.behavior !== 'single' && <span className="state-pill a">A</span>}
-                    {activeSwitch.behavior === 'toggle'
-                      ? '状態 A の MIDI メッセージ（1回目 / ON）'
-                      : activeSwitch.behavior === 'momentary'
-                      ? '状態 A の MIDI メッセージ（押した時 / ON）'
-                      : 'MIDI メッセージ（単押し）'}
+                    {activeSwitch.behavior !== 'single' ? <span className="state-pill a">A</span> : null}
+                    <span>
+                      {activeSwitch.behavior === 'toggle'
+                        ? '状態 A の MIDI メッセージ（1回目 / ON）'
+                        : activeSwitch.behavior === 'momentary'
+                        ? '状態 A の MIDI メッセージ（押した時 / ON）'
+                        : 'MIDI メッセージ（単押し）'}
+                    </span>
                   </span>
                   <button className="btn" onClick={() => addActionRow('shortPress')}>
-                    <Plus size={12} /> 追加
+                    <Plus size={12} /> <span>追加</span>
                   </button>
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -798,17 +808,19 @@ export default function App() {
               </div>
 
               {/* State B / Long Press / OFF Actions */}
-              {activeSwitch.behavior !== 'single' && (
+              {activeSwitch.behavior !== 'single' ? (
                 <div className="ab-block state-b">
                   <div className="ab-block-header">
                     <span className="ab-block-title">
                       <span className="state-pill b">B</span>
-                      {activeSwitch.behavior === 'toggle'
-                        ? '状態 B の MIDI メッセージ（2回目 / OFF）'
-                        : '状態 B の MIDI メッセージ（離した時 / OFF）'}
+                      <span>
+                        {activeSwitch.behavior === 'toggle'
+                          ? '状態 B の MIDI メッセージ（2回目 / OFF）'
+                          : '状態 B の MIDI メッセージ（離した時 / OFF）'}
+                      </span>
                     </span>
                     <button className="btn" onClick={() => addActionRow('longPress')}>
-                      <Plus size={12} /> 追加
+                      <Plus size={12} /> <span>追加</span>
                     </button>
                   </div>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -878,7 +890,7 @@ export default function App() {
                     ))}
                   </div>
                 </div>
-              )}
+              ) : null}
             </div>
           </section>
 
