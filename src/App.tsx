@@ -1,10 +1,12 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bluetooth,
   Cpu,
   Download,
+  Lock,
   Play,
   Plus,
+  RefreshCw,
   Send,
   Sliders,
   Trash2,
@@ -25,17 +27,19 @@ import type {
 } from './types/midi';
 import { EFFECTOR_PROFILES } from './profiles/effectors';
 import { bytesToHex, UnifiedMidiTransport } from './transport/midiTransport';
+import type { MidiPortInfo } from './transport/midiTransport';
 import { CHOCOLATE_DISCOVERY_SYSEX, compileChocolatePlusBank } from './drivers/chocolatePlus';
 import { buildNexfootGetInfo, compileNexfootBank } from './drivers/nexfoot';
 
 function makeDefaultBanks(effector: EffectorId, channel = 1): BankConfig[] {
   const profile = EFFECTOR_PROFILES[effector];
+  const validCh = profile.supportedChannels.includes(channel) ? channel : profile.defaultChannel;
   return Array.from({ length: 4 }, (_, bankIdx) => ({
     index: bankIdx,
     name: `Bank ${bankIdx + 1}`,
     switches: Array.from({ length: 4 }, (_, swIdx) => {
       const patchIdx = bankIdx * 4 + swIdx;
-      const action = profile.buildPatchAction(patchIdx, channel);
+      const action = profile.buildPatchAction(patchIdx, validCh);
       return {
         index: swIdx,
         name: profile.formatPatchName(patchIdx),
@@ -45,6 +49,11 @@ function makeDefaultBanks(effector: EffectorId, channel = 1): BankConfig[] {
       };
     }),
   }));
+}
+
+function clampChannelForEffector(effector: EffectorId, channel: number): number {
+  const profile = EFFECTOR_PROFILES[effector];
+  return profile.supportedChannels.includes(channel) ? channel : profile.defaultChannel;
 }
 
 export default function App() {
@@ -57,6 +66,8 @@ export default function App() {
   const [effector, setEffector] = useState<EffectorId>('gt-1000core');
   const [transportType, setTransportType] = useState<TransportType>('demo');
   const [connectedName, setConnectedName] = useState<string>('Simulator (Demo Mode)');
+  const [usbPorts, setUsbPorts] = useState<MidiPortInfo[]>([]);
+  const [selectedUsbPortId, setSelectedUsbPortId] = useState<string>('');
   const [midiChannel, setMidiChannel] = useState<number>(1);
 
   const [banks, setBanks] = useState<BankConfig[]>(() => makeDefaultBanks('gt-1000core', 1));
@@ -87,18 +98,59 @@ export default function App() {
     ]);
   };
 
+  useEffect(() => {
+    const transport = transportRef.current!;
+    transport.onPortsChange((outputs) => {
+      setUsbPorts(outputs);
+    });
+  }, []);
+
   const activeProfile = EFFECTOR_PROFILES[effector];
+  const isChannelLocked = activeProfile.supportedChannels.length <= 1;
   const activeBank = banks[activeBankIdx];
   const activeSwitch = activeBank.switches[activeSwitchIdx];
 
   const switchLabels = controller === 'chocolate-plus' ? ['A', 'B', 'C', 'D'] : ['FT1', 'FT2', 'FT3', 'FT4'];
 
+  const sendProbe = async (targetController: ControllerId) => {
+    const transport = transportRef.current!;
+    const probe = targetController === 'chocolate-plus' ? CHOCOLATE_DISCOVERY_SYSEX : buildNexfootGetInfo();
+    await transport.sendSysEx(probe);
+    addLog(
+      'tx',
+      `${targetController === 'chocolate-plus' ? 'Chocolate Discovery' : 'NEXFOOT GET_INFO'} 送信`,
+      bytesToHex(probe)
+    );
+  };
+
   const handleSelectEffector = (nextEffector: EffectorId) => {
+    const profile = EFFECTOR_PROFILES[nextEffector];
+    const nextChannel = clampChannelForEffector(nextEffector, midiChannel);
     setEffector(nextEffector);
-    setBanks(makeDefaultBanks(nextEffector, midiChannel));
+    setMidiChannel(nextChannel);
+    setBanks(makeDefaultBanks(nextEffector, nextChannel));
     setActiveBankIdx(0);
     setActiveSwitchIdx(0);
-    addLog('info', `エフェクタープロファイルを ${EFFECTOR_PROFILES[nextEffector].brand} ${EFFECTOR_PROFILES[nextEffector].name} に切り替えました。`);
+    addLog(
+      'info',
+      `エフェクターを ${profile.brand} ${profile.name} に変更しました（${profile.channelNote}）。`
+    );
+  };
+
+  const handleChangeMidiChannel = (nextChannel: number) => {
+    const clamped = clampChannelForEffector(effector, nextChannel);
+    setMidiChannel(clamped);
+    setBanks((prev) =>
+      prev.map((b) => ({
+        ...b,
+        switches: b.switches.map((sw) => ({
+          ...sw,
+          shortPress: sw.shortPress.map((a) => ({ ...a, channel: clamped })),
+          longPress: sw.longPress.map((a) => ({ ...a, channel: clamped })),
+        })),
+      }))
+    );
+    addLog('info', `送信 MIDI チャンネルを CH ${clamped} に変更し、全パッチへ反映しました。`);
   };
 
   const handleConnect = async (mode: TransportType) => {
@@ -117,14 +169,13 @@ export default function App() {
       }
 
       if (mode === 'usb') {
-        const res = await transport.connectUsb();
+        const res = await transport.connectUsb(controller, selectedUsbPortId || undefined);
         setTransportType('usb');
-        setConnectedName(res.selected?.name ?? 'USB MIDI');
-        addLog('info', `USB MIDI に接続しました: ${res.selected?.name}`);
-        // Send discovery / info probe
-        const probe = controller === 'chocolate-plus' ? CHOCOLATE_DISCOVERY_SYSEX : buildNexfootGetInfo();
-        await transport.sendSysEx(probe);
-        addLog('tx', `${controller === 'chocolate-plus' ? 'Chocolate Discovery' : 'NEXFOOT GET_INFO'} 送信`, bytesToHex(probe));
+        setUsbPorts(res.outputs);
+        setSelectedUsbPortId(res.selected.id);
+        setConnectedName(res.selected.name);
+        addLog('info', `USB MIDI に接続しました: ${res.selected.name}（検出ポート数: ${res.outputs.length}）`);
+        await sendProbe(controller);
         return;
       }
 
@@ -137,6 +188,35 @@ export default function App() {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       addLog('error', `接続エラー: ${msg}`);
+    }
+  };
+
+  const handleSelectUsbPort = async (portId: string) => {
+    const transport = transportRef.current!;
+    try {
+      const selected = transport.selectUsbPort(portId);
+      setTransportType('usb');
+      setSelectedUsbPortId(selected.id);
+      setConnectedName(selected.name);
+      addLog('info', `USB MIDI ポートを切り替えました: ${selected.name}`);
+      await sendProbe(controller);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      addLog('error', `ポート切替エラー: ${msg}`);
+    }
+  };
+
+  const handleRefreshUsbPorts = async () => {
+    try {
+      const transport = transportRef.current!;
+      const res = await transport.connectUsb(controller, selectedUsbPortId || undefined);
+      setUsbPorts(res.outputs);
+      setSelectedUsbPortId(res.selected.id);
+      setConnectedName(res.selected.name);
+      addLog('info', `USB MIDI ポート一覧を更新しました（${res.outputs.length} 件検出）。`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      addLog('error', `ポート更新エラー: ${msg}`);
     }
   };
 
@@ -154,10 +234,11 @@ export default function App() {
   };
 
   const applyPresetToSwitch = (preset: EffectorPresetOption) => {
+    const ch = clampChannelForEffector(effector, midiChannel);
     const onAction: MidiAction = {
       id: `act-${Date.now()}`,
       type: preset.type,
-      channel: midiChannel,
+      channel: ch,
       data1: preset.data1,
       data2: preset.data2,
       bankSelectMsb: preset.bankSelectMsb,
@@ -171,7 +252,7 @@ export default function App() {
           {
             id: `act-off-${Date.now()}`,
             type: preset.type,
-            channel: midiChannel,
+            channel: ch,
             data1: preset.data1,
             data2: preset.offData2 ?? 0,
             label: `${preset.label} OFF`,
@@ -204,7 +285,11 @@ export default function App() {
       for (let i = 0; i < compiledPreview.frames.length; i++) {
         const frame = compiledPreview.frames[i];
         await transport.sendSysEx(frame);
-        addLog('tx', `Frame ${i + 1}/${compiledPreview.frames.length} (${frame.length}B)`, bytesToHex(frame.slice(0, 24)) + (frame.length > 24 ? ' ...' : ''));
+        addLog(
+          'tx',
+          `Frame ${i + 1}/${compiledPreview.frames.length} (${frame.length}B)`,
+          bytesToHex(frame.slice(0, 24)) + (frame.length > 24 ? ' ...' : '')
+        );
       }
       addLog('info', `書き込み完了！(${transportType.toUpperCase()} / ${connectedName})`);
     } catch (err) {
@@ -240,10 +325,29 @@ export default function App() {
     reader.onload = () => {
       try {
         const parsed = JSON.parse(String(reader.result)) as PatchProject;
+        const targetEffector = parsed.effector ?? effector;
+        const clampedCh = clampChannelForEffector(targetEffector, parsed.midiChannel ?? 1);
         if (parsed.controller) setController(parsed.controller);
-        if (parsed.effector) setEffector(parsed.effector);
-        if (parsed.midiChannel) setMidiChannel(parsed.midiChannel);
-        if (Array.isArray(parsed.banks) && parsed.banks.length > 0) setBanks(parsed.banks);
+        setEffector(targetEffector);
+        setMidiChannel(clampedCh);
+        if (Array.isArray(parsed.banks) && parsed.banks.length > 0) {
+          setBanks(
+            parsed.banks.map((b) => ({
+              ...b,
+              switches: b.switches.map((sw) => ({
+                ...sw,
+                shortPress: sw.shortPress.map((a) => ({
+                  ...a,
+                  channel: clampChannelForEffector(targetEffector, a.channel),
+                })),
+                longPress: sw.longPress.map((a) => ({
+                  ...a,
+                  channel: clampChannelForEffector(targetEffector, a.channel),
+                })),
+              })),
+            }))
+          );
+        }
         addLog('info', `JSON 設定を読み込みました: ${file.name}`);
       } catch {
         addLog('error', 'JSON の読み込みに失敗しました。ファイル形式を確認してください。');
@@ -257,7 +361,7 @@ export default function App() {
     const newAction: MidiAction = {
       id: `act-${Date.now()}`,
       type: 'CC',
-      channel: midiChannel,
+      channel: clampChannelForEffector(effector, midiChannel),
       data1: 1,
       data2: listKey === 'shortPress' ? 127 : 0,
     };
@@ -268,9 +372,13 @@ export default function App() {
   };
 
   const updateActionRow = (listKey: 'shortPress' | 'longPress', id: string, patch: Partial<MidiAction>) => {
+    const safePatch =
+      patch.channel !== undefined
+        ? { ...patch, channel: clampChannelForEffector(effector, patch.channel) }
+        : patch;
     updateActiveSwitch((sw) => ({
       ...sw,
-      [listKey]: sw[listKey].map((a) => (a.id === id ? { ...a, ...patch } : a)),
+      [listKey]: sw[listKey].map((a) => (a.id === id ? { ...a, ...safePatch } : a)),
     }));
   };
 
@@ -334,6 +442,35 @@ export default function App() {
             </button>
           </div>
 
+          {/* USB MIDI Port Picker Dropdown */}
+          {(transportType === 'usb' || usbPorts.length > 0) && (
+            <div className="port-picker" title="USB MIDI 出力ポートを選択">
+              <Usb size={13} style={{ color: '#38bdf8', flexShrink: 0 }} />
+              <select
+                aria-label="USB MIDI ポート選択"
+                value={selectedUsbPortId}
+                onChange={(e) => handleSelectUsbPort(e.target.value)}
+              >
+                {usbPorts.length === 0 ? (
+                  <option value="">ポート未検出</option>
+                ) : (
+                  usbPorts.map((port) => (
+                    <option key={port.id} value={port.id}>
+                      {port.name}
+                    </option>
+                  ))
+                )}
+              </select>
+              <button
+                className="icon-btn"
+                title="ポート一覧を再スキャン"
+                onClick={handleRefreshUsbPorts}
+              >
+                <RefreshCw size={13} />
+              </button>
+            </div>
+          )}
+
           <div className="status-pill">
             <span className="status-dot" />
             {connectedName}
@@ -379,17 +516,24 @@ export default function App() {
           </div>
 
           <div className="field">
-            <label>送信 MIDI チャンネル (CH 1–16)</label>
+            <label>
+              送信 MIDI チャンネル ({isChannelLocked ? 'CH 1 固定' : 'CH 1–16'})
+            </label>
             <select
               value={midiChannel}
-              onChange={(e) => setMidiChannel(Number(e.target.value))}
+              disabled={isChannelLocked}
+              onChange={(e) => handleChangeMidiChannel(Number(e.target.value))}
             >
-              {Array.from({ length: 16 }, (_, i) => i + 1).map((ch) => (
+              {activeProfile.supportedChannels.map((ch) => (
                 <option key={ch} value={ch}>
                   Channel {ch}
                 </option>
               ))}
             </select>
+            <div className={`channel-meta ${isChannelLocked ? 'locked' : ''}`}>
+              {isChannelLocked && <Lock size={11} />}
+              <span>{activeProfile.channelNote}</span>
+            </div>
           </div>
 
           <div>
@@ -557,16 +701,19 @@ export default function App() {
                       <option value="CC">CC (Control Change)</option>
                     </select>
                     <label style={{ fontSize: 11, color: '#8b9bb4' }}>CH</label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={16}
-                      style={{ width: 56 }}
+                    <select
                       value={act.channel}
+                      disabled={isChannelLocked}
                       onChange={(e) =>
                         updateActionRow('shortPress', act.id, { channel: Number(e.target.value) })
                       }
-                    />
+                    >
+                      {activeProfile.supportedChannels.map((ch) => (
+                        <option key={ch} value={ch}>
+                          {ch}
+                        </option>
+                      ))}
+                    </select>
                     <label style={{ fontSize: 11, color: '#8b9bb4' }}>
                       {act.type === 'PC' ? 'PC#' : 'CC#'}
                     </label>
@@ -633,16 +780,19 @@ export default function App() {
                         <option value="PC">PC (Program Change)</option>
                       </select>
                       <label style={{ fontSize: 11, color: '#8b9bb4' }}>CH</label>
-                      <input
-                        type="number"
-                        min={1}
-                        max={16}
-                        style={{ width: 56 }}
+                      <select
                         value={act.channel}
+                        disabled={isChannelLocked}
                         onChange={(e) =>
                           updateActionRow('longPress', act.id, { channel: Number(e.target.value) })
                         }
-                      />
+                      >
+                        {activeProfile.supportedChannels.map((ch) => (
+                          <option key={ch} value={ch}>
+                            {ch}
+                          </option>
+                        ))}
+                      </select>
                       <label style={{ fontSize: 11, color: '#8b9bb4' }}>
                         {act.type === 'PC' ? 'PC#' : 'CC#'}
                       </label>

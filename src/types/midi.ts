@@ -58,6 +58,8 @@ export interface EffectorProfile {
   name: string;
   brand: string;
   defaultChannel: number;
+  supportedChannels: number[];
+  channelNote: string;
   description: string;
   patchCount: number;
   formatPatchName: (patchIndex: number) => string;

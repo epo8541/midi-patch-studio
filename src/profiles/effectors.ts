@@ -4,12 +4,16 @@ function uid(prefix: string): string {
   return `${prefix}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+const ALL_CHANNELS = Array.from({ length: 16 }, (_, i) => i + 1);
+
 export const EFFECTOR_PROFILES: Record<EffectorId, EffectorProfile> = {
   'gt-1000core': {
     id: 'gt-1000core',
     name: 'GT-1000CORE',
     brand: 'BOSS',
     defaultChannel: 1,
+    supportedChannels: ALL_CHANNELS,
+    channelNote: 'CH 1–16 対応（本体 RX CHANNEL に合わせて選択）',
     description: 'User Patch U001–U250 (Bank CC#0/32 + PC) & Assign CC#1–31 / 64–95',
     patchCount: 250,
     formatPatchName: (idx: number) => `U${String(idx + 1).padStart(3, '0')}`,
@@ -47,6 +51,8 @@ export const EFFECTOR_PROFILES: Record<EffectorId, EffectorProfile> = {
     name: 'Pocket Master',
     brand: 'Sonicake',
     defaultChannel: 1,
+    supportedChannels: [1],
+    channelNote: 'CH 1 固定（本体仕様）',
     description: '100 Presets (01A–25D, PC#0–99) & FX Module Toggle (CC#43–51)',
     patchCount: 100,
     formatPatchName: (idx: number) => {
@@ -88,6 +94,8 @@ export const EFFECTOR_PROFILES: Record<EffectorId, EffectorProfile> = {
     name: 'Pocket Amp',
     brand: 'M-VAVE',
     defaultChannel: 1,
+    supportedChannels: [1],
+    channelNote: 'CH 1 固定（本体仕様）',
     description: '80 Presets (PC#0–79) & External MIDI Control (CC)',
     patchCount: 80,
     formatPatchName: (idx: number) => `P${String(idx + 1).padStart(2, '0')}`,

@@ -191,6 +191,67 @@ button, select, input {
   background: var(--text-muted);
 }
 
+.port-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--bg-main);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 3px 6px;
+}
+
+.port-picker select {
+  background: transparent;
+  border: none;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-main);
+  max-width: 210px;
+  padding: 3px 4px;
+  cursor: pointer;
+}
+
+.port-picker select option {
+  background: var(--bg-panel);
+  color: var(--text-main);
+}
+
+.icon-btn {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  padding: 4px;
+  border-radius: 6px;
+}
+
+.icon-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-main);
+}
+
+.channel-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.channel-meta.locked {
+  color: var(--accent-choco);
+}
+
+.field select:disabled,
+.action-row select:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
 /* Main Grid */
 .workspace {
   display: grid;

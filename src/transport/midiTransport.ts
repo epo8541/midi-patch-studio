@@ -1,4 +1,4 @@
-import type { TransportType } from '../types/midi';
+import type { ControllerId, TransportType } from '../types/midi';
 
 export const BLE_MIDI_SERVICE_UUID = '03b80e5a-ede8-4b33-a751-6ce34ec4c700';
 export const BLE_MIDI_CHAR_UUID = '7772e5db-3868-4112-a1a9-f2669d106bf3';
@@ -15,10 +15,21 @@ export function bytesToHex(bytes: Uint8Array | number[]): string {
     .join(' ');
 }
 
+function pickPreferredPort(outputs: MidiPortInfo[], controller?: ControllerId): MidiPortInfo {
+  if (controller === 'nexfoot') {
+    const nanoBridge = outputs.find((p) => /nanobridge/i.test(p.name));
+    if (nanoBridge) return nanoBridge;
+    const nexfoot = outputs.find((p) => /nexfoot|livtra/i.test(p.name));
+    if (nexfoot) return nexfoot;
+  } else if (controller === 'chocolate-plus') {
+    const choco = outputs.find((p) => /sinco|footctrl|chocolate|m-?vave/i.test(p.name));
+    if (choco) return choco;
+  }
+  return outputs[0];
+}
+
 /**
  * Wrap a raw MIDI/SysEx message into BLE MIDI packets (MTU-safe chunking).
- * BLE MIDI header byte: 10xxxxxx (bit7=1, bit6=0, 6-bit high timestamp)
- * Timestamp byte:       1xxxxxxx (bit7=1, 7-bit low timestamp)
  */
 export function encodeBleMidiSysEx(sysex: Uint8Array, mtuPayload = 20): Uint8Array[] {
   const now = Date.now() & 0x1fff;
@@ -27,7 +38,6 @@ export function encodeBleMidiSysEx(sysex: Uint8Array, mtuPayload = 20): Uint8Arr
 
   const packets: Uint8Array[] = [];
   if (sysex.length + 3 <= mtuPayload && sysex[sysex.length - 1] === 0xf7) {
-    // Single BLE packet: [header, ts, F0, ..., ts, F7]
     const pkt = new Uint8Array(sysex.length + 3);
     pkt[0] = header;
     pkt[1] = ts;
@@ -82,6 +92,7 @@ export class UnifiedMidiTransport {
   private bleDevice: BluetoothDevice | null = null;
   private bleChar: BluetoothRemoteGATTCharacteristic | null = null;
   private onMessageCb: ((data: Uint8Array) => void) | null = null;
+  private onPortsChangeCb: ((outputs: MidiPortInfo[]) => void) | null = null;
 
   public getMode(): TransportType {
     return this.mode;
@@ -105,45 +116,106 @@ export class UnifiedMidiTransport {
     this.onMessageCb = cb;
   }
 
-  public async connectUsb(portId?: string): Promise<{ outputs: MidiPortInfo[]; selected?: MidiPortInfo }> {
+  public onPortsChange(cb: (outputs: MidiPortInfo[]) => void): void {
+    this.onPortsChangeCb = cb;
+  }
+
+  public getUsbOutputs(): MidiPortInfo[] {
+    if (!this.midiAccess) return [];
+    const outputs: MidiPortInfo[] = [];
+    this.midiAccess.outputs.forEach((out) => {
+      outputs.push({
+        id: out.id,
+        name: out.name ?? out.id,
+        manufacturer: out.manufacturer ?? undefined,
+      });
+    });
+    return outputs;
+  }
+
+  private bindUsbPort(output: MIDIOutput): MidiPortInfo {
+    if (this.usbInput) {
+      this.usbInput.onmidimessage = null;
+      this.usbInput = null;
+    }
+
+    this.usbOutput = output;
+
+    if (this.midiAccess) {
+      const inputs = Array.from(this.midiAccess.inputs.values());
+      const matchingInput =
+        inputs.find((inp) => inp.name === output.name) ??
+        inputs.find((inp) => output.name && inp.name && inp.name.includes(output.name)) ??
+        inputs[0];
+
+      if (matchingInput) {
+        this.usbInput = matchingInput;
+        this.usbInput.onmidimessage = (ev) => {
+          if (ev.data && this.onMessageCb) {
+            this.onMessageCb(new Uint8Array(ev.data));
+          }
+        };
+      }
+    }
+
+    return {
+      id: output.id,
+      name: output.name ?? output.id,
+      manufacturer: output.manufacturer ?? undefined,
+    };
+  }
+
+  public async connectUsb(
+    preferredController?: ControllerId,
+    portId?: string
+  ): Promise<{ outputs: MidiPortInfo[]; selected: MidiPortInfo }> {
     if (!navigator.requestMIDIAccess) {
       throw new Error('このブラウザは Web MIDI API に対応していません（Chrome / Edge を推奨します）。');
     }
-    this.disconnect();
-    this.mode = 'usb';
-    this.midiAccess = await navigator.requestMIDIAccess({ sysex: true });
 
-    const outputs: MidiPortInfo[] = [];
-    this.midiAccess.outputs.forEach((out) => {
-      outputs.push({ id: out.id, name: out.name ?? out.id, manufacturer: out.manufacturer ?? undefined });
-    });
-
-    if (outputs.length === 0) {
-      throw new Error('USB MIDI デバイスが見つかりませんでした。ケーブル接続と電源を確認してください。');
+    // Disconnect BLE if active
+    if (this.bleDevice?.gatt?.connected) {
+      this.bleDevice.gatt.disconnect();
     }
+    this.bleDevice = null;
+    this.bleChar = null;
 
-    const targetId = portId ?? outputs[0].id;
-    const output = this.midiAccess.outputs.get(targetId) ?? Array.from(this.midiAccess.outputs.values())[0];
-    this.usbOutput = output;
-
-    // Try to match corresponding input port by name
-    const matchingInput = Array.from(this.midiAccess.inputs.values()).find(
-      (inp) => inp.name === output.name
-    ) ?? Array.from(this.midiAccess.inputs.values())[0];
-
-    if (matchingInput) {
-      this.usbInput = matchingInput;
-      this.usbInput.onmidimessage = (ev) => {
-        if (ev.data && this.onMessageCb) {
-          this.onMessageCb(new Uint8Array(ev.data));
+    if (!this.midiAccess) {
+      this.midiAccess = await navigator.requestMIDIAccess({ sysex: true });
+      this.midiAccess.onstatechange = () => {
+        if (this.onPortsChangeCb) {
+          this.onPortsChangeCb(this.getUsbOutputs());
         }
       };
     }
 
-    return {
-      outputs,
-      selected: { id: output.id, name: output.name ?? output.id, manufacturer: output.manufacturer ?? undefined },
-    };
+    this.mode = 'usb';
+    const outputs = this.getUsbOutputs();
+    if (outputs.length === 0) {
+      throw new Error('USB MIDI デバイスが見つかりませんでした。ケーブル接続と電源を確認してください。');
+    }
+
+    const chosenInfo =
+      (portId ? outputs.find((o) => o.id === portId) : undefined) ??
+      pickPreferredPort(outputs, preferredController);
+
+    const output =
+      this.midiAccess.outputs.get(chosenInfo.id) ?? Array.from(this.midiAccess.outputs.values())[0];
+
+    const selected = this.bindUsbPort(output);
+    return { outputs, selected };
+  }
+
+  public selectUsbPort(portId: string): MidiPortInfo {
+    if (!this.midiAccess) {
+      throw new Error('USB MIDI が初期化されていません。先に「USB MIDI」をクリックしてください。');
+    }
+    const output = this.midiAccess.outputs.get(portId);
+    if (!output) {
+      throw new Error('選択された USB MIDI ポートが見つかりませんでした。');
+    }
+    this.mode = 'usb';
+    return this.bindUsbPort(output);
   }
 
   public async connectBle(): Promise<string> {
