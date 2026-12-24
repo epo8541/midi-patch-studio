@@ -16,6 +16,19 @@ export const EFFECTOR_PROFILES: Record<EffectorId, EffectorProfile> = {
     channelNote: 'CH 1–16 対応（本体 RX CHANNEL に合わせて選択）',
     description: 'User Patch U001–U250 (Bank CC#0/32 + PC) & Assign CC#1–31 / 64–95',
     patchCount: 250,
+    ccLabels: {
+      1: 'Assign 1',
+      2: 'Assign 2',
+      3: 'Assign 3',
+      4: 'Assign 4',
+      5: 'Assign 5',
+      6: 'Assign 6',
+      7: 'Assign 7',
+      8: 'Assign 8',
+      64: 'Tap Tempo',
+      65: 'Tuner',
+      80: 'Manual Mode',
+    },
     formatPatchName: (idx: number) => `U${String(idx + 1).padStart(3, '0')}`,
     buildPatchAction: (idx: number, channel: number): MidiAction => {
       const bank = Math.floor(idx / 128);
@@ -64,6 +77,24 @@ export const EFFECTOR_PROFILES: Record<EffectorId, EffectorProfile> = {
     channelNote: 'CH 1 固定（本体仕様）',
     description: '100 Presets (01A–25D, PC#0–99) & FX Module Toggle (CC#43–51)',
     patchCount: 100,
+    ccLabels: {
+      1: 'EXP / Volume',
+      6: 'Patch Volume',
+      7: 'Master Volume',
+      22: 'Patch Down',
+      23: 'Patch Up',
+      24: 'Bank Down',
+      25: 'Bank Up',
+      43: 'NR (Noise Reduction)',
+      44: 'FX1',
+      45: 'DRV (Drive)',
+      46: 'AMP',
+      47: 'CAB / IR',
+      48: 'EQ',
+      49: 'FX2 (Mod)',
+      50: 'DLY (Delay)',
+      51: 'RVB (Reverb)',
+    },
     formatPatchName: (idx: number) => {
       const bank = Math.floor(idx / 4) + 1;
       const slot = ['A', 'B', 'C', 'D'][idx % 4];
@@ -107,6 +138,14 @@ export const EFFECTOR_PROFILES: Record<EffectorId, EffectorProfile> = {
     channelNote: 'CH 1 固定（本体仕様）',
     description: '80 Presets (PC#0–79) & External MIDI Control (CC)',
     patchCount: 80,
+    ccLabels: {
+      1: 'Module 1 / Gate',
+      2: 'Module 2 / Amp',
+      3: 'Module 3 / Mod',
+      4: 'Module 4 / Delay',
+      5: 'Module 5 / Reverb',
+      11: 'Tuner',
+    },
     formatPatchName: (idx: number) => `P${String(idx + 1).padStart(2, '0')}`,
     buildPatchAction: (idx: number, channel: number): MidiAction => ({
       id: uid('pa-pc'),

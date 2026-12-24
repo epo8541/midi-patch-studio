@@ -58,6 +58,8 @@ function clampChannelForEffector(effector: EffectorId, channel: number): number 
   return profile.supportedChannels.includes(channel) ? channel : profile.defaultChannel;
 }
 
+const MIDI_0_127 = Array.from({ length: 128 }, (_, i) => i);
+
 export default function App() {
   const transportRef = useRef<UnifiedMidiTransport | null>(null);
   if (!transportRef.current) {
@@ -636,7 +638,15 @@ export default function App() {
                     const parsed = parseSysExHex(act.sysexHex);
                     return parsed.valid ? `SysEx (${parsed.bytes.length}B)` : 'SysEx (未設定)';
                   }
-                  return `${act.type} #${act.data1}${act.type === 'CC' ? ` (${act.data2})` : ''}`;
+                  if (act.type === 'PC') {
+                    const patchIdx = (act.bankSelectMsb ?? 0) * 128 + act.data1;
+                    const patchName =
+                      patchIdx >= 0 && patchIdx < activeProfile.patchCount
+                        ? activeProfile.formatPatchName(patchIdx)
+                        : null;
+                    return patchName ? `${patchName} (PC#${act.data1})` : `PC #${act.data1}`;
+                  }
+                  return `CC #${act.data1} (${act.data2})`;
                 };
                 return (
                   <div
@@ -669,7 +679,7 @@ export default function App() {
                           ) : null}
                           <div style={{ marginTop: 4 }}>
                             <span>
-                              {firstAct.type === 'SYSEX' ? 'SysEx' : `CH ${firstAct.channel}`} ·{' '}
+                              {firstAct.type === 'SYSEX' ? 'SysEx' : `CH ${midiChannel}`} ·{' '}
                               {sw.behavior === 'single'
                                 ? '単押し'
                                 : sw.behavior === 'toggle'
@@ -728,9 +738,11 @@ export default function App() {
                           {
                             id: `act-b-${Date.now()}`,
                             type: base ? base.type : 'CC',
-                            channel: clampChannelForEffector(effector, base?.channel ?? midiChannel),
+                            channel: clampChannelForEffector(effector, midiChannel),
                             data1: base ? base.data1 : 1,
                             data2: base && base.type === 'CC' ? (base.data2 > 0 ? 0 : 127) : 0,
+                            bankSelectMsb: base?.bankSelectMsb,
+                            bankSelectLsb: base?.bankSelectLsb,
                             sysexHex: base?.type === 'SYSEX' ? base.sysexHex ?? 'F0 7E 7F 06 01 F7' : undefined,
                           },
                         ];
@@ -796,19 +808,43 @@ export default function App() {
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                       {sec.actions.map((act) => {
                         const sysexCheck = act.type === 'SYSEX' ? parseSysExHex(act.sysexHex) : null;
+                        const currentPatchIdx = Math.min(
+                          activeProfile.patchCount - 1,
+                          Math.max(0, (act.bankSelectMsb ?? 0) * 128 + act.data1)
+                        );
                         return (
                           <div key={act.id} className="action-row">
                             <select
                               value={act.type}
                               onChange={(e) => {
                                 const nextType = e.target.value as MidiMessageType;
-                                updateActionRow(sec.key, act.id, {
-                                  type: nextType,
-                                  sysexHex:
-                                    nextType === 'SYSEX'
-                                      ? act.sysexHex || 'F0 7E 7F 06 01 F7'
-                                      : act.sysexHex,
-                                });
+                                if (nextType === 'PC') {
+                                  const clampedPatch = Math.min(
+                                    activeProfile.patchCount - 1,
+                                    Math.max(0, act.data1)
+                                  );
+                                  const bank = Math.floor(clampedPatch / 128);
+                                  updateActionRow(sec.key, act.id, {
+                                    type: 'PC',
+                                    channel: clampChannelForEffector(effector, midiChannel),
+                                    data1: clampedPatch % 128,
+                                    bankSelectMsb: bank > 0 ? bank : undefined,
+                                    bankSelectLsb: bank > 0 ? 0 : undefined,
+                                  });
+                                } else if (nextType === 'CC') {
+                                  updateActionRow(sec.key, act.id, {
+                                    type: 'CC',
+                                    channel: clampChannelForEffector(effector, midiChannel),
+                                    data1: Math.min(127, Math.max(0, act.data1)),
+                                    bankSelectMsb: undefined,
+                                    bankSelectLsb: undefined,
+                                  });
+                                } else {
+                                  updateActionRow(sec.key, act.id, {
+                                    type: 'SYSEX',
+                                    sysexHex: act.sysexHex || 'F0 7E 7F 06 01 F7',
+                                  });
+                                }
                               }}
                             >
                               <option value="PC">PC (Program Change)</option>
@@ -845,56 +881,81 @@ export default function App() {
                                   <Send size={12} /> <span>テスト送信</span>
                                 </button>
                               </>
+                            ) : act.type === 'PC' ? (
+                              <>
+                                <label style={{ fontSize: 11, color: '#8b9bb4' }}>PC#</label>
+                                <select
+                                  value={currentPatchIdx}
+                                  onChange={(e) => {
+                                    const nextIdx = Number(e.target.value);
+                                    const bank = Math.floor(nextIdx / 128);
+                                    updateActionRow(sec.key, act.id, {
+                                      channel: clampChannelForEffector(effector, midiChannel),
+                                      data1: nextIdx % 128,
+                                      bankSelectMsb: bank > 0 ? bank : undefined,
+                                      bankSelectLsb: bank > 0 ? 0 : undefined,
+                                    });
+                                  }}
+                                >
+                                  {Array.from({ length: activeProfile.patchCount }, (_, idx) => {
+                                    const bank = Math.floor(idx / 128);
+                                    const pc = idx % 128;
+                                    const patchName = activeProfile.formatPatchName(idx);
+                                    const label =
+                                      bank > 0
+                                        ? `${patchName} (Bank ${bank} / PC #${pc})`
+                                        : `${patchName} (PC #${pc})`;
+                                    return (
+                                      <option key={idx} value={idx}>
+                                        {label}
+                                      </option>
+                                    );
+                                  })}
+                                </select>
+                              </>
                             ) : (
                               <>
-                                <label style={{ fontSize: 11, color: '#8b9bb4' }}>CH</label>
+                                <label style={{ fontSize: 11, color: '#8b9bb4' }}>CC#</label>
                                 <select
-                                  value={act.channel}
-                                  disabled={isChannelLocked}
+                                  value={Math.min(127, Math.max(0, act.data1))}
                                   onChange={(e) =>
                                     updateActionRow(sec.key, act.id, {
-                                      channel: Number(e.target.value),
-                                    })
-                                  }
-                                >
-                                  {activeProfile.supportedChannels.map((ch) => (
-                                    <option key={ch} value={ch}>
-                                      {ch}
-                                    </option>
-                                  ))}
-                                </select>
-                                <label style={{ fontSize: 11, color: '#8b9bb4' }}>
-                                  {act.type === 'PC' ? 'PC#' : 'CC#'}
-                                </label>
-                                <input
-                                  type="number"
-                                  min={0}
-                                  max={127}
-                                  style={{ width: 64 }}
-                                  value={act.data1}
-                                  onChange={(e) =>
-                                    updateActionRow(sec.key, act.id, {
+                                      channel: clampChannelForEffector(effector, midiChannel),
                                       data1: Number(e.target.value),
                                     })
                                   }
-                                />
-                                {act.type === 'CC' ? (
-                                  <>
-                                    <label style={{ fontSize: 11, color: '#8b9bb4' }}>Val</label>
-                                    <input
-                                      type="number"
-                                      min={0}
-                                      max={127}
-                                      style={{ width: 64 }}
-                                      value={act.data2}
-                                      onChange={(e) =>
-                                        updateActionRow(sec.key, act.id, {
-                                          data2: Number(e.target.value),
-                                        })
-                                      }
-                                    />
-                                  </>
-                                ) : null}
+                                >
+                                  {MIDI_0_127.map((cc) => {
+                                    const ccName = activeProfile.ccLabels?.[cc];
+                                    return (
+                                      <option key={cc} value={cc}>
+                                        {ccName ? `CC #${cc} — ${ccName}` : `CC #${cc}`}
+                                      </option>
+                                    );
+                                  })}
+                                </select>
+                                <label style={{ fontSize: 11, color: '#8b9bb4' }}>Val</label>
+                                <select
+                                  value={Math.min(127, Math.max(0, act.data2))}
+                                  onChange={(e) =>
+                                    updateActionRow(sec.key, act.id, {
+                                      channel: clampChannelForEffector(effector, midiChannel),
+                                      data2: Number(e.target.value),
+                                    })
+                                  }
+                                >
+                                  {MIDI_0_127.map((val) => (
+                                    <option key={val} value={val}>
+                                      {val === 0
+                                        ? '0 (OFF)'
+                                        : val === 64
+                                        ? '64 (MID)'
+                                        : val === 127
+                                        ? '127 (ON)'
+                                        : String(val)}
+                                    </option>
+                                  ))}
+                                </select>
                               </>
                             )}
 

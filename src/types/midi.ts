@@ -65,6 +65,7 @@ export interface EffectorProfile {
   channelNote: string;
   description: string;
   patchCount: number;
+  ccLabels?: Record<number, string>;
   formatPatchName: (patchIndex: number) => string;
   buildPatchAction: (patchIndex: number, channel: number) => MidiAction;
   presets: EffectorPresetOption[];
