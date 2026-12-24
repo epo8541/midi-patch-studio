@@ -603,6 +603,7 @@ export default function App() {
               {activeBank.switches.map((sw, idx) => {
                 const isSelected = idx === activeSwitchIdx;
                 const firstAct = sw.shortPress[0];
+                const secondAct = sw.longPress[0];
                 return (
                   <div
                     key={sw.index}
@@ -616,12 +617,31 @@ export default function App() {
                     <div className="switch-summary">
                       {firstAct ? (
                         <>
-                          <span className={`badge ${firstAct.type.toLowerCase()}`}>
-                            {firstAct.type} #{firstAct.data1}
-                            {firstAct.type === 'CC' ? ` (${firstAct.data2})` : ''}
-                          </span>
+                          <div>
+                            {sw.behavior !== 'single' && (
+                              <span style={{ color: '#38bdf8', fontWeight: 700, marginRight: 4 }}>A</span>
+                            )}
+                            <span className={`badge ${firstAct.type.toLowerCase()}`}>
+                              {firstAct.type} #{firstAct.data1}
+                              {firstAct.type === 'CC' ? ` (${firstAct.data2})` : ''}
+                            </span>
+                          </div>
+                          {sw.behavior !== 'single' && secondAct && (
+                            <div style={{ marginTop: 3 }}>
+                              <span style={{ color: '#c084fc', fontWeight: 700, marginRight: 4 }}>B</span>
+                              <span className={`badge ${secondAct.type.toLowerCase()}`}>
+                                {secondAct.type} #{secondAct.data1}
+                                {secondAct.type === 'CC' ? ` (${secondAct.data2})` : ''}
+                              </span>
+                            </div>
+                          )}
                           <div style={{ marginTop: 4 }}>
-                            CH {firstAct.channel} · {sw.behavior}
+                            CH {firstAct.channel} ·{' '}
+                            {sw.behavior === 'single'
+                              ? '単押し'
+                              : sw.behavior === 'toggle'
+                              ? 'A/B交互'
+                              : 'モーメンタリー'}
                           </div>
                         </>
                       ) : (
@@ -662,129 +682,73 @@ export default function App() {
                 <label>スイッチ動作モード</label>
                 <select
                   value={activeSwitch.behavior}
-                  onChange={(e) =>
-                    updateActiveSwitch((sw) => ({
-                      ...sw,
-                      behavior: e.target.value as SwitchBehavior,
-                    }))
-                  }
+                  onChange={(e) => {
+                    const nextBehavior = e.target.value as SwitchBehavior;
+                    updateActiveSwitch((sw) => {
+                      let nextLong = sw.longPress;
+                      if (nextBehavior !== 'single' && sw.longPress.length === 0) {
+                        const base = sw.shortPress[0];
+                        nextLong = [
+                          {
+                            id: `act-b-${Date.now()}`,
+                            type: base ? base.type : 'CC',
+                            channel: clampChannelForEffector(effector, base?.channel ?? midiChannel),
+                            data1: base ? base.data1 : 1,
+                            data2: base && base.type === 'CC' ? (base.data2 > 0 ? 0 : 127) : 0,
+                          },
+                        ];
+                      }
+                      return {
+                        ...sw,
+                        behavior: nextBehavior,
+                        longPress: nextLong,
+                      };
+                    });
+                  }}
                 >
-                  <option value="single">Single (単押し / パッチ切替)</option>
-                  <option value="toggle">Toggle (踏むたびに ON / OFF 切替)</option>
-                  <option value="momentary">Momentary (押している間だけ ON)</option>
+                  <option value="single">Single（単押し / パッチ切替）</option>
+                  <option value="toggle">Toggle（オルタネイト動作 / A・B 交互切替）</option>
+                  <option value="momentary">Momentary（モーメンタリー / 押して A・離して B）</option>
                 </select>
               </div>
             </div>
 
-            {/* Short Press / ON Actions */}
-            <div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
-                <span className="section-title" style={{ marginBottom: 0 }}>
-                  {activeSwitch.behavior === 'toggle' ? 'ON 時の MIDI メッセージ' : '短押し (Short Press) の MIDI メッセージ'}
-                </span>
-                <button className="btn" onClick={() => addActionRow('shortPress')}>
-                  <Plus size={12} /> 追加
-                </button>
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                {activeSwitch.shortPress.map((act) => (
-                  <div key={act.id} className="action-row">
-                    <select
-                      value={act.type}
-                      onChange={(e) =>
-                        updateActionRow('shortPress', act.id, {
-                          type: e.target.value as 'PC' | 'CC',
-                        })
-                      }
-                    >
-                      <option value="PC">PC (Program Change)</option>
-                      <option value="CC">CC (Control Change)</option>
-                    </select>
-                    <label style={{ fontSize: 11, color: '#8b9bb4' }}>CH</label>
-                    <select
-                      value={act.channel}
-                      disabled={isChannelLocked}
-                      onChange={(e) =>
-                        updateActionRow('shortPress', act.id, { channel: Number(e.target.value) })
-                      }
-                    >
-                      {activeProfile.supportedChannels.map((ch) => (
-                        <option key={ch} value={ch}>
-                          {ch}
-                        </option>
-                      ))}
-                    </select>
-                    <label style={{ fontSize: 11, color: '#8b9bb4' }}>
-                      {act.type === 'PC' ? 'PC#' : 'CC#'}
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={127}
-                      style={{ width: 64 }}
-                      value={act.data1}
-                      onChange={(e) =>
-                        updateActionRow('shortPress', act.id, { data1: Number(e.target.value) })
-                      }
-                    />
-                    {act.type === 'CC' && (
-                      <>
-                        <label style={{ fontSize: 11, color: '#8b9bb4' }}>Val</label>
-                        <input
-                          type="number"
-                          min={0}
-                          max={127}
-                          style={{ width: 64 }}
-                          value={act.data2}
-                          onChange={(e) =>
-                            updateActionRow('shortPress', act.id, { data2: Number(e.target.value) })
-                          }
-                        />
-                      </>
-                    )}
-                    <button
-                      className="btn btn-danger"
-                      style={{ marginLeft: 'auto', padding: '4px 8px' }}
-                      onClick={() => removeActionRow('shortPress', act.id)}
-                    >
-                      <Trash2 size={12} />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Long Press / OFF Actions */}
-            {activeSwitch.behavior !== 'single' && (
-              <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
-                  <span className="section-title" style={{ marginBottom: 0 }}>
-                    OFF / リリース時の MIDI メッセージ
+            <div className="ab-stack">
+              {/* State A / Short Press Actions */}
+              <div className={`ab-block ${activeSwitch.behavior !== 'single' ? 'state-a' : ''}`}>
+                <div className="ab-block-header">
+                  <span className="ab-block-title">
+                    {activeSwitch.behavior !== 'single' && <span className="state-pill a">A</span>}
+                    {activeSwitch.behavior === 'toggle'
+                      ? '状態 A の MIDI メッセージ（1回目 / ON）'
+                      : activeSwitch.behavior === 'momentary'
+                      ? '状態 A の MIDI メッセージ（押した時 / ON）'
+                      : 'MIDI メッセージ（単押し）'}
                   </span>
-                  <button className="btn" onClick={() => addActionRow('longPress')}>
+                  <button className="btn" onClick={() => addActionRow('shortPress')}>
                     <Plus size={12} /> 追加
                   </button>
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  {activeSwitch.longPress.map((act) => (
+                  {activeSwitch.shortPress.map((act) => (
                     <div key={act.id} className="action-row">
                       <select
                         value={act.type}
                         onChange={(e) =>
-                          updateActionRow('longPress', act.id, {
+                          updateActionRow('shortPress', act.id, {
                             type: e.target.value as 'PC' | 'CC',
                           })
                         }
                       >
-                        <option value="CC">CC (Control Change)</option>
                         <option value="PC">PC (Program Change)</option>
+                        <option value="CC">CC (Control Change)</option>
                       </select>
                       <label style={{ fontSize: 11, color: '#8b9bb4' }}>CH</label>
                       <select
                         value={act.channel}
                         disabled={isChannelLocked}
                         onChange={(e) =>
-                          updateActionRow('longPress', act.id, { channel: Number(e.target.value) })
+                          updateActionRow('shortPress', act.id, { channel: Number(e.target.value) })
                         }
                       >
                         {activeProfile.supportedChannels.map((ch) => (
@@ -803,7 +767,7 @@ export default function App() {
                         style={{ width: 64 }}
                         value={act.data1}
                         onChange={(e) =>
-                          updateActionRow('longPress', act.id, { data1: Number(e.target.value) })
+                          updateActionRow('shortPress', act.id, { data1: Number(e.target.value) })
                         }
                       />
                       {act.type === 'CC' && (
@@ -816,7 +780,7 @@ export default function App() {
                             style={{ width: 64 }}
                             value={act.data2}
                             onChange={(e) =>
-                              updateActionRow('longPress', act.id, { data2: Number(e.target.value) })
+                              updateActionRow('shortPress', act.id, { data2: Number(e.target.value) })
                             }
                           />
                         </>
@@ -824,7 +788,7 @@ export default function App() {
                       <button
                         className="btn btn-danger"
                         style={{ marginLeft: 'auto', padding: '4px 8px' }}
-                        onClick={() => removeActionRow('longPress', act.id)}
+                        onClick={() => removeActionRow('shortPress', act.id)}
                       >
                         <Trash2 size={12} />
                       </button>
@@ -832,7 +796,90 @@ export default function App() {
                   ))}
                 </div>
               </div>
-            )}
+
+              {/* State B / Long Press / OFF Actions */}
+              {activeSwitch.behavior !== 'single' && (
+                <div className="ab-block state-b">
+                  <div className="ab-block-header">
+                    <span className="ab-block-title">
+                      <span className="state-pill b">B</span>
+                      {activeSwitch.behavior === 'toggle'
+                        ? '状態 B の MIDI メッセージ（2回目 / OFF）'
+                        : '状態 B の MIDI メッセージ（離した時 / OFF）'}
+                    </span>
+                    <button className="btn" onClick={() => addActionRow('longPress')}>
+                      <Plus size={12} /> 追加
+                    </button>
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    {activeSwitch.longPress.map((act) => (
+                      <div key={act.id} className="action-row">
+                        <select
+                          value={act.type}
+                          onChange={(e) =>
+                            updateActionRow('longPress', act.id, {
+                              type: e.target.value as 'PC' | 'CC',
+                            })
+                          }
+                        >
+                          <option value="CC">CC (Control Change)</option>
+                          <option value="PC">PC (Program Change)</option>
+                        </select>
+                        <label style={{ fontSize: 11, color: '#8b9bb4' }}>CH</label>
+                        <select
+                          value={act.channel}
+                          disabled={isChannelLocked}
+                          onChange={(e) =>
+                            updateActionRow('longPress', act.id, { channel: Number(e.target.value) })
+                          }
+                        >
+                          {activeProfile.supportedChannels.map((ch) => (
+                            <option key={ch} value={ch}>
+                              {ch}
+                            </option>
+                          ))}
+                        </select>
+                        <label style={{ fontSize: 11, color: '#8b9bb4' }}>
+                          {act.type === 'PC' ? 'PC#' : 'CC#'}
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={127}
+                          style={{ width: 64 }}
+                          value={act.data1}
+                          onChange={(e) =>
+                            updateActionRow('longPress', act.id, { data1: Number(e.target.value) })
+                          }
+                        />
+                        {act.type === 'CC' && (
+                          <>
+                            <label style={{ fontSize: 11, color: '#8b9bb4' }}>Val</label>
+                            <input
+                              type="number"
+                              min={0}
+                              max={127}
+                              style={{ width: 64 }}
+                              value={act.data2}
+                              onChange={(e) =>
+                                updateActionRow('longPress', act.id, { data2: Number(e.target.value) })
+                              }
+                            />
+                          </>
+                        )}
+                        <button
+                          className="btn btn-danger"
+                          style={{ marginLeft: 'auto', padding: '4px 8px' }}
+                          onClick={() => removeActionRow('longPress', act.id)}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
           </section>
 
           {/* SysEx & Communication Log */}
